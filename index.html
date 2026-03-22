@@ -1,0 +1,141 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <title>M-Talk Ultra Beyond</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <style>
+    :root { --main: #6C63FF; --bg: #0F0F1E; --card: rgba(255, 255, 255, 0.05); --text: #EEEEEE; --accent: #FF4D4D; }
+    body { margin: 0; font-family: 'Pretendard', sans-serif; background: var(--bg); color: var(--text); height: 100vh; display: flex; justify-content: center; overflow: hidden; }
+    .screen { display: none; width: 100%; max-width: 500px; flex-direction: column; background: rgba(0,0,0,0.2); backdrop-filter: blur(15px); }
+    .active { display: flex; }
+    .card { background: var(--card); padding: 30px; border-radius: 25px; margin: auto 20px; text-align: center; box-shadow: 0 10px 30px rgba(0,0,0,0.5); }
+    input { width: 100%; padding: 12px; margin: 8px 0; border-radius: 12px; border: 1px solid rgba(255,255,255,0.1); background: rgba(0,0,0,0.2); color: white; box-sizing: border-box; outline: none; }
+    button { width: 100%; padding: 12px; border-radius: 12px; border: none; background: var(--main); color: white; font-weight: bold; cursor: pointer; margin-top: 10px; transition: 0.3s; }
+    .friend-list { background: rgba(255,255,255,0.03); border-radius: 15px; margin: 10px 20px; padding: 15px; max-height: 120px; overflow-y: auto; text-align: left; }
+    .msg-box { margin-bottom: 15px; display: flex; align-items: flex-start; padding: 0 15px; }
+    .bubble { padding: 10px 15px; border-radius: 18px; max-width: 70%; font-size: 14px; position: relative; line-height: 1.4; }
+    .me { flex-direction: row-reverse; } .me .bubble { background: var(--main); margin-right: 0; margin-left: 10px; }
+    .other .bubble { background: var(--card); }
+    #messages { flex-grow: 1; overflow-y: auto; padding: 20px 0; }
+    #chat-form { background: var(--card); padding: 10px; display: flex; align-items: center; }
+    .icon-btn { background: none; border: none; font-size: 20px; cursor: pointer; color: white; padding: 5px; width: auto; }
+    .recording { color: var(--accent); animation: blink 1s infinite; }
+    @keyframes blink { 50% { opacity: 0.3; } }
+    #emoji-picker { display: none; position: absolute; bottom: 70px; left: 10px; background: #1A1A2E; border-radius: 15px; padding: 10px; grid-template-columns: repeat(4, 1fr); gap: 5px; box-shadow: 0 5px 20px rgba(0,0,0,0.5); }
+  </style>
+</head>
+<body>
+
+  <div id="auth-screen" class="screen active">
+    <div class="card">
+      <h1 style="color:var(--main); margin-bottom:20px;">M-TALK ULTRA</h1>
+      <input id="u-id" placeholder="아이디">
+      <input id="u-pw" type="password" placeholder="비밀번호">
+      <button onclick="login()">로그인</button>
+      <button onclick="register()" style="background:#333">회원가입</button>
+    </div>
+  </div>
+
+  <div id="room-screen" class="screen">
+    <div style="padding:25px; text-align:center;">
+      <h2 id="display-id" style="margin:0; color:var(--main);">사용자</h2>
+      <div class="friend-list" id="friend-list">친구 목록이 비어있습니다.</div>
+      <button onclick="addFriend()" style="width:140px; background:#444; font-size:12px; padding:8px;">+ 친구 추가</button>
+      <hr style="opacity:0.1; margin:20px 0;">
+      <button onclick="createRoom()">+ 새로운 대화방 만들기</button>
+    </div>
+    <div id="room-list" style="padding: 0 20px; overflow-y: auto; flex-grow:1;"></div>
+  </div>
+
+  <div id="chat-screen" class="screen">
+    <div style="padding:15px; background:var(--card); display:flex; justify-content:space-between; align-items:center;">
+      <b id="room-name">방 이름</b>
+      <button onclick="location.reload()" style="width:60px; margin:0; background:var(--accent); font-size:12px;">나가기</button>
+    </div>
+    <div id="messages"></div>
+    <div id="emoji-picker">
+      <button onclick="addEmoji('😊')" class="icon-btn">😊</button><button onclick="addEmoji('😂')" class="icon-btn">😂</button>
+      <button onclick="addEmoji('😍')" class="icon-btn">😍</button><button onclick="addEmoji('👍')" class="icon-btn">👍</button>
+    </div>
+    <form id="chat-form">
+      <button type="button" class="icon-btn" onclick="toggleEmoji()">😊</button>
+      <button type="button" id="mic-btn" class="icon-btn" onclick="toggleRecord()">🎤</button>
+      <label class="icon-btn">📷<input type="file" style="display:none" accept="image/*" onchange="sendImage(this)"></label>
+      <input id="chat-input" placeholder="메시지 입력..." autocomplete="off">
+      <button id="send-btn" style="width:60px; margin:0; margin-left:10px;">전송</button>
+    </form>
+  </div>
+
+  <script src="/socket.io/socket.io.js"></script>
+  <script>
+    var socket = io(), myId = "", currentRoom = "", myInfo = {}, mediaRecorder, audioChunks = [];
+
+    // 알림 권한
+    if (Notification.permission !== "granted") Notification.requestPermission();
+
+    // 인증/친구 기능
+    function register() { socket.emit('register', { id: document.getElementById('u-id').value, pw: document.getElementById('u-pw').value }); }
+    function login() { socket.emit('login', { id: document.getElementById('u-id').value, pw: document.getElementById('u-pw').value }); }
+    function addFriend() { let f = prompt("추가할 친구 ID?"); if(f) socket.emit('add friend', { id: myId, friendId: f }); }
+
+    socket.on('register result', d => alert(d.msg));
+    socket.on('login result', d => {
+      if(d.success) { myId = d.id; myInfo = d.user; document.getElementById('display-id').textContent = myId; updateUI(); showScreen('room-screen'); }
+      else alert(d.msg);
+    });
+    socket.on('update profile result', d => { if(d.success) { myInfo = d.user; updateUI(); } });
+    socket.on('alert', m => alert(m));
+
+    function updateUI() {
+      const fl = document.getElementById('friend-list');
+      fl.innerHTML = myInfo.friends.length ? myInfo.friends.map(f => `<div style="font-size:13px; margin:3px 0;">👤 ${f}</div>`).join('') : "친구가 없습니다.";
+    }
+
+    // 채팅/미디어 기능
+    function showScreen(id) { document.querySelectorAll('.screen').forEach(s => s.classList.remove('active')); document.getElementById(id).classList.add('active'); }
+    function createRoom() { let n = prompt("방 이름?"); if(n) socket.emit('create room', n); }
+    socket.on('room list', rooms => {
+      document.getElementById('room-list').innerHTML = rooms.map(r => `<div style="background:var(--card); padding:15px; border-radius:15px; margin-bottom:10px; display:flex; justify-content:space-between; align-items:center;"><span><b>${r}</b></span><button onclick="joinRoom('${r}')" style="width:70px; margin:0; font-size:12px;">입장</button></div>`).join('');
+    });
+    function joinRoom(r) { currentRoom = r; document.getElementById('room-name').textContent = r; document.getElementById('messages').innerHTML = ""; showScreen('chat-screen'); socket.emit('join room', { room: r, id: myId }); }
+    
+    function toggleEmoji() { const p = document.getElementById('emoji-picker'); p.style.display = p.style.display === 'grid' ? 'none' : 'grid'; }
+    function addEmoji(e) { document.getElementById('chat-input').value += e; toggleEmoji(); }
+    
+    function sendImage(i) { if (i.files[0]) { const r = new FileReader(); r.onload = e => socket.emit('chat message', { room: currentRoom, name: myId, img: e.target.result }); r.readAsDataURL(i.files[0]); } }
+    
+    async function toggleRecord() {
+      const btn = document.getElementById('mic-btn');
+      if (!mediaRecorder || mediaRecorder.state === "inactive") {
+        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        mediaRecorder = new MediaRecorder(stream); audioChunks = [];
+        mediaRecorder.ondataavailable = e => audioChunks.push(e.data);
+        mediaRecorder.onstop = () => {
+          const blob = new Blob(audioChunks, { type: 'audio/ogg; codecs=opus' });
+          const r = new FileReader(); r.onload = e => socket.emit('chat message', { room: currentRoom, name: myId, audio: e.target.result }); r.readAsDataURL(blob);
+          btn.classList.remove('recording');
+        };
+        mediaRecorder.start(); btn.classList.add('recording');
+      } else { mediaRecorder.stop(); }
+    }
+
+    document.getElementById('chat-form').onsubmit = e => {
+      e.preventDefault(); const i = document.getElementById('chat-input');
+      if(i.value) { socket.emit('chat message', { room: currentRoom, name: myId, msg: i.value }); i.value = ''; }
+    };
+
+    socket.on('chat message', d => {
+      if (d.name !== myId && !d.isSystem && document.hidden) {
+        new Notification(`${d.name}님의 메시지`, { body: d.msg || "사진/음성을 보냈습니다." });
+      }
+      const box = document.createElement('div'); box.className = `msg-box ${d.isSystem ? 'system' : (d.name === myId ? 'me' : 'other')}`;
+      box.innerHTML = `<div class="bubble">${d.isSystem ? '' : '<b>'+d.name+'</b><br>'}${d.msg || ''}
+        ${d.img ? `<img src="${d.img}" style="max-width:100%; border-radius:10px; margin-top:5px;">` : ''}
+        ${d.audio ? `<audio controls src="${d.audio}" style="width:200px; margin-top:5px;"></audio>` : ''}
+      </div><span style="font-size:9px; align-self:flex-end; margin:5px; opacity:0.5;">${d.time || ''}</span>`;
+      document.getElementById('messages').appendChild(box);
+      document.getElementById('messages').scrollTop = document.getElementById('messages').scrollHeight;
+    });
+  </script>
+</body>
+</html>
